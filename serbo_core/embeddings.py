@@ -25,9 +25,8 @@ from pathlib import Path
 
 import httpx
 
-from serbo_core.config import (
-    LITELLM_API_KEY, LITELLM_BASE_URL, LLM_EMBED_MODEL, EMBED_CACHE_MAX_ENTRIES,
-)
+from serbo_core import llm_provider as P
+from serbo_core.config import LLM_EMBED_MODEL, EMBED_CACHE_MAX_ENTRIES
 
 logger = logging.getLogger(__name__)
 
@@ -145,7 +144,7 @@ async def embed(text: str) -> list[float] | None:
     if not text:
         return None
     # No proxy configured (e.g. CI) → skip the network call, degrade gracefully.
-    if not LITELLM_BASE_URL or not LITELLM_API_KEY:
+    if not P.is_configured():
         return None
 
     _load_cache()
@@ -160,24 +159,17 @@ async def embed(text: str) -> list[float] | None:
 
     try:
         async with httpx.AsyncClient(timeout=20.0) as client:
-            r = await client.post(
-                f"{LITELLM_BASE_URL.rstrip('/')}/embeddings",
-                json={"model": EMBEDDING_MODEL, "input": text},
-                headers={
-                    "Authorization": f"Bearer {LITELLM_API_KEY}",
-                    "Content-Type": "application/json",
-                },
-            )
+            url, headers, body = P.embed_request(EMBEDDING_MODEL, text)
+            r = await client.post(url, json=body, headers=headers)
             r.raise_for_status()
             payload = r.json()
     except Exception as exc:
         logger.warning("embeddings: API call failed for %r: %s", text[:60], exc)
         return None
 
-    try:
-        vec = payload["data"][0]["embedding"]
-    except (KeyError, IndexError, TypeError) as exc:
-        logger.warning("embeddings: unexpected payload shape: %s", exc)
+    vec = P.embed_vector(payload)
+    if vec is None:
+        logger.warning("embeddings: unexpected payload shape: %s", str(payload)[:120])
         return None
 
     if not isinstance(vec, list) or len(vec) != EMBEDDING_DIM:

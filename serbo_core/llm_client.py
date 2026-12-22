@@ -1,9 +1,9 @@
 """
-llm_client.py — central LiteLLM (OpenAI-compatible) client (serbo_core).
+llm_client.py — central OpenAI-compatible LLM client (serbo_core).
 
-One place for base URL + key + model aliases, so every bot routes through the
-Atolls LiteLLM proxy. Web-search enrichment uses Gemini googleSearch grounding
-(chat_grounded).
+One place for base URL + key + model aliases. Where calls go is decided by
+serbo_core.llm_provider (LLM_PROVIDER = litellm | airia | local). Web-search
+enrichment uses Gemini grounding (chat_grounded).
 """
 from __future__ import annotations
 
@@ -18,18 +18,13 @@ from dataclasses import dataclass
 
 import httpx
 
-from serbo_core.config import (
-    LITELLM_API_KEY, LITELLM_BASE_URL, LLM_GROUNDED_MODEL, LLM_MAX_CONCURRENCY,
-)
+from serbo_core import llm_provider as P
+from serbo_core.config import LLM_GROUNDED_MODEL, LLM_MAX_CONCURRENCY
 
 logger = logging.getLogger(__name__)
 
 # Process-wide guard for ALL outgoing LLM calls (handlers AND scheduled jobs).
 llm_semaphore = asyncio.Semaphore(max(1, LLM_MAX_CONCURRENCY))
-
-
-def _url() -> str:
-    return f"{LITELLM_BASE_URL.rstrip('/')}/chat/completions"
 
 
 # ── Signale neben der Antwort ────────────────────────────────────────────────
@@ -130,15 +125,15 @@ def _log_retry(caller: str, model: str, why: str, max_tokens: int, new_tokens: i
                 caller, model, why, max_tokens, new_tokens)
 
 
-async def _post_once(payload: dict, headers: dict, timeout: float):
+async def _post_once(url: str, payload: dict, headers: dict, timeout: float):
     async with llm_semaphore:
         async with httpx.AsyncClient(timeout=timeout) as client:
-            r = await client.post(_url(), json=payload, headers=headers)
+            r = await client.post(url, json=payload, headers=headers)
             # Some models (e.g. Claude Opus 4.8 on Vertex) reject the temperature
             # param ("temperature is deprecated for this model"). Retry without it.
             if r.status_code == 400 and "temperature" in r.text.lower():
                 payload.pop("temperature", None)
-                r = await client.post(_url(), json=payload, headers=headers)
+                r = await client.post(url, json=payload, headers=headers)
             r.raise_for_status()
             return r, r.json()
 
@@ -153,13 +148,13 @@ async def chat(
     timeout: float = 30.0,
     extra: dict | None = None,
 ) -> str:
-    """Single LiteLLM chat completion. Returns the assistant content string.
+    """Single chat completion (Anbieter laut LLM_PROVIDER). Returns the assistant content string.
     Raises httpx errors so callers keep their existing try/except handling.
     `extra` merges additional payload keys (z. B. reasoning_effort='none' um das
     Thinking-Token-Budget von gemini-2.5-flash abzuschalten).
     Leere/abgeschnittene Antworten und Verbindungsfehler werden einmal wiederholt."""
-    if not LITELLM_BASE_URL or not LITELLM_API_KEY:
-        raise RuntimeError("LiteLLM nicht konfiguriert (LITELLM_BASE_URL/API_KEY fehlt)")
+    if not P.is_configured():
+        raise RuntimeError(f"LLM-Anbieter {P.provider()} nicht konfiguriert (URL/API-Key fehlt)")
     payload: dict = {
         "model": model,
         "messages": messages,
@@ -170,16 +165,14 @@ async def chat(
         payload["tools"] = tools
     if extra:
         payload.update(extra)
-    headers = {
-        "Authorization": f"Bearer {LITELLM_API_KEY}",
-        "Content-Type": "application/json",
-    }
+    url, headers, payload = P.prepare(payload)
+    model = payload["model"]        # Name beim Anbieter (für Log + Vergleich mit model_used)
     caller = _caller()
     last_signal.set(None)
     for attempt in (1, 2):
         t0 = time.monotonic()
         try:
-            r, data = await _post_once(payload, headers, timeout)
+            r, data = await _post_once(url, payload, headers, timeout)
         except Exception as exc:
             if attempt == 1 and _retryable_error(exc):
                 _log_retry(caller, model, f"Fehler {type(exc).__name__}", payload["max_tokens"],
@@ -210,14 +203,14 @@ async def chat(
     raise RuntimeError("chat: kein Ergebnis")
 
 
-async def _stream_once(payload: dict, headers: dict, timeout: float):
+async def _stream_once(url: str, payload: dict, headers: dict, timeout: float):
     async with llm_semaphore:
         async with httpx.AsyncClient(timeout=httpx.Timeout(timeout, read=180.0)) as client:
             for attempt in range(2):
                 parts: list[str] = []
                 finish = None
                 model_used = ""
-                async with client.stream("POST", _url(), json=payload, headers=headers) as r:
+                async with client.stream("POST", url, json=payload, headers=headers) as r:
                     if r.status_code == 400 and attempt == 0:
                         body = (await r.aread()).decode(errors="replace").lower()
                         if "temperature" in body:        # Opus 4.8 lehnt temperature ab
@@ -257,19 +250,20 @@ async def chat_stream(
     """Wie chat(), aber per SSE-Streaming — für lange Antworten. Der LiteLLM-Gateway bricht
     nicht-gestreamte Requests nach ~60 s mit 504 ab; gestreamt bleibt die Verbindung aktiv.
     Gleiche Wiederholungsregeln wie chat()."""
-    if not LITELLM_BASE_URL or not LITELLM_API_KEY:
-        raise RuntimeError("LiteLLM nicht konfiguriert (LITELLM_BASE_URL/API_KEY fehlt)")
+    if not P.is_configured():
+        raise RuntimeError(f"LLM-Anbieter {P.provider()} nicht konfiguriert (URL/API-Key fehlt)")
     payload: dict = {"model": model, "messages": messages, "temperature": temperature,
                      "max_tokens": max_tokens, "stream": True}
     if extra:
         payload.update(extra)
-    headers = {"Authorization": f"Bearer {LITELLM_API_KEY}", "Content-Type": "application/json"}
+    url, headers, payload = P.prepare(payload)
+    model = payload["model"]
     caller = _caller()
     last_signal.set(None)
     for attempt in (1, 2):
         t0 = time.monotonic()
         try:
-            out, finish, model_used, fallbacks = await _stream_once(payload, headers, timeout)
+            out, finish, model_used, fallbacks = await _stream_once(url, payload, headers, timeout)
         except Exception as exc:
             if attempt == 1 and _retryable_error(exc):
                 _log_retry(caller, model, f"Fehler {type(exc).__name__}", payload["max_tokens"],
