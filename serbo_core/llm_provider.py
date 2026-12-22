@@ -27,6 +27,9 @@ _AIRIA_ALIASES = {
     "gemini-3-1-pro-preview": "gemini-3.1-pro-preview",
     "gemini-3-5-flash": "gemini-3.5-flash",
 }
+# Gemini 3 auf Airia: Budgets bis hier ohne Denken, darüber „low“ + Reserve fürs Denken.
+_TINY_BUDGET = 300
+_THINK_HEADROOM = 1024
 _PREFIX_RX = re.compile(r"^(?:vertex_ai|gemini|google|openai|anthropic|azure)/", re.I)
 
 
@@ -106,8 +109,16 @@ def adapt(payload: dict) -> dict:
         out.pop("temperature", None)        # Claude 5.x auf Airia lehnt temperature ab (400)
     if fam == "gemini" and out["model"].startswith("gemini-3"):
         # Gemini 3.x kennt kein „none“ (denkt trotzdem); „minimal“ schaltet das Denken ab.
-        if out.get("reasoning_effort") == "none":
+        # Das Denken zählt in max_tokens: ohne Vorgabe frisst es kleine Budgets komplett
+        # (Injection-Guard mit 5 Tokens → leere Antwort → Fehlalarm).
+        eff = out.get("reasoning_effort")
+        mt = out.get("max_tokens") or 0
+        if eff == "none" or (eff is None and mt and mt <= _TINY_BUDGET):
             out["reasoning_effort"] = "minimal"
+        elif eff is None:
+            out["reasoning_effort"] = "low"
+            if mt:
+                out["max_tokens"] = mt + _THINK_HEADROOM
     return out
 
 

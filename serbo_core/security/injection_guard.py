@@ -77,7 +77,7 @@ async def _stage2_llm_guard(text: str, soft_score: int = 0) -> bool:
                     "Reply with exactly one word: SAFE or INJECTION.")},
                 {"role": "user", "content": f"<<<INPUT>>>\n{safe_text}\n<<<END>>>"},
             ],
-            model=config.LLM_CHEAP_MODEL, temperature=0.0, max_tokens=5, timeout=8.0,
+            model=config.LLM_CHEAP_MODEL, temperature=0.0, max_tokens=16, timeout=8.0,
         )
         return content.strip().upper().startswith("SAFE")
     except Exception as exc:
