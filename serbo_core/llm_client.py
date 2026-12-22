@@ -74,7 +74,9 @@ def _caller() -> str:
 
 
 def _model_base(name: str) -> str:
-    return (name or "").rsplit("/", 1)[-1].lower()
+    # Präfix (vertex_ai/…), @-Version und Datums-Suffix (gpt-4o-mini-2024-07-18) zählen nicht als Modellwechsel
+    base = (name or "").rsplit("/", 1)[-1].lower().split("@")[0]
+    return re.sub(r"-(\d{4}-\d{2}-\d{2}|\d{8})$", "", base)
 
 
 def classify(content: str, finish: str | None, model: str, model_used: str,
