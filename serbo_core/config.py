@@ -55,10 +55,6 @@ EMBED_CACHE_MAX_ENTRIES: int = int(os.getenv("EMBED_CACHE_MAX_ENTRIES", "5000"))
 # Process-wide cap on concurrent outgoing LLM calls (handlers + scheduled jobs
 # share it) so parallel jobs can't hammer the proxy. See serbo_core.llm_client.
 LLM_MAX_CONCURRENCY: int = int(os.getenv("LLM_MAX_CONCURRENCY", "4"))
-# Der LiteLLM-Key muss alle N Tage erneuert werden → Reminder-Job
-LITELLM_KEY_RENEW_DAYS: int = int(os.getenv("LITELLM_KEY_RENEW_DAYS", "7"))
-LITELLM_KEY_REMINDER_HOUR: int = int(os.getenv("LITELLM_KEY_REMINDER_HOUR", "9"))
-LITELLM_KEY_REMINDER_MINUTE: int = int(os.getenv("LITELLM_KEY_REMINDER_MINUTE", "0"))
 
 BOT_NAME           = os.getenv("BOT_NAME", "MeinAgent")
 LOG_LEVEL          = os.getenv("LOG_LEVEL", "INFO")
